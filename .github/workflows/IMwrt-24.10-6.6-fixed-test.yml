@@ -74,6 +74,12 @@ env:
   DIY_P2_SH: scripts/24.10-6.6/diy-part2.sh
   UPLOAD_FIRMWARE: true
   UPLOAD_RELEASE: true
+  # 缓存开关：实测 GitHub Actions 缓存对编译耗时没有收益
+  #   1) dl / feeds 在克隆阶段已被软链到 /mnt/openwrt，缓存实际保存的是软链而非内容
+  #   2) build_dir 未纳入缓存，每次都是全量重编
+  # 因此默认关闭编译相关缓存；需要恢复时改为 true 即可，代码全部保留。
+  # 注意：last_checked_sha / last_build_sha 两个小文件缓存不受此开关影响，仍在使用。
+  ENABLE_CACHE: false
   TZ: Asia/Shanghai
   ENABLE_5G_25DB: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.enable_5g_25db || secrets.ENABLE_5G_25DB || 'true' }}
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN  }}
@@ -268,7 +274,12 @@ jobs:
         run: |
           echo "export PATH=/usr/lib/ccache:$PATH" >> $GITHUB_ENV
           echo "export CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
-          ccache -M 5G
+          if [ "$ENABLE_CACHE" = "true" ]; then
+            ccache -M 5G
+          else
+            # 缓存已禁用：ccache 仍可用于编译，但把本地缓存压到最小，避免占用 runner 磁盘
+            echo "export CCACHE_MAXSIZE=100M" >> $GITHUB_ENV
+          fi
 
       - name: 清理磁盘空间(Ubuntu)
         uses: jlumbroso/free-disk-space@main
@@ -322,6 +333,7 @@ jobs:
 
       - name: 缓存编译依赖
         id: cache-openwrt
+        if: env.ENABLE_CACHE == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -338,12 +350,16 @@ jobs:
 
       - name: 📣 Log Cache Status
         run: |
-          if [ "${{ steps.cache-openwrt.outputs.cache-hit }}" == 'true' ]; then
+          if [ "$ENABLE_CACHE" != "true" ]; then
+            echo "ℹ️ 缓存已禁用 (ENABLE_CACHE=$ENABLE_CACHE)：不恢复 dl/feeds，也不恢复 ccache"
+            echo "CACHE_HIT=false" >> $GITHUB_ENV
+          elif [ "${{ steps.cache-openwrt.outputs.cache-hit }}" == 'true' ]; then
             echo "✅ Cache HIT: 使用缓存成功"
+            echo "CACHE_HIT=true" >> $GITHUB_ENV
           else
             echo "❌ Cache MISS: 首次编译或配置已变更，未命中缓存"
+            echo "CACHE_HIT=false" >> $GITHUB_ENV
           fi
-          echo "CACHE_HIT=${{ steps.cache.outputs.cache-hit }}" >> $GITHUB_ENV
 
       - name: 获取源码提交 SHA
         run: |
